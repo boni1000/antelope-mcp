@@ -72,3 +72,66 @@ export function describeAbi(abi: AbiJson) {
 
   return { actions, tables, ...(abi.ricardian_clauses?.length ? { clauses: abi.ricardian_clauses.map((c: any) => c.id) } : {}) }
 }
+
+/** Edit distance between two short names (table names are at most 12 characters). */
+function distance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0]
+    row[0] = i
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j]
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1))
+      prev = cur
+    }
+  }
+  return row[b.length]
+}
+
+/**
+ * Why a table read failed before it reached the node: `table` is not one of the contract's tables.
+ * Returns null when the table exists. Nodes answer a query on a missing table with an empty list
+ * whenever a secondary index is given, which models read as "no data", so the server checks first.
+ */
+export function unknownTable(contract: string, tables: string[], table: string): string | null {
+  if (tables.includes(table)) return null
+  if (!tables.length) return `contract ${contract} has no tables`
+  // A near miss: few edits for the name's length (1 per 3 characters, at least 1), or the same stem
+  // of 4+ characters (request/requests, policy/policies). Short names thus don't match everything.
+  const prefix = (a: string, b: string) => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return i }
+  const near = tables
+    .map((t) => ({ t, d: distance(t, table) }))
+    .filter(({ t, d }) => d <= Math.max(1, Math.floor(table.length / 3)) || prefix(t, table) >= 4)
+    .sort((x, y) => x.d - y.d)[0]?.t
+  return `table "${table}" is not in ${contract}'s ABI.${near ? ` Did you mean "${near}"?` : ''} Its tables: ${tables.join(', ')}`
+}
+
+/** The field an action's data lacks, from WharfKit's encoding error ("… non-optional type: name (root.agent)"). */
+export function missingField(message: string): { field: string; type: string } | null {
+  const m = message.match(/Found undefined for non-optional type: (\S+) \(root\.([\w.]+)\)/)
+  return m ? { field: m[2], type: m[1] } : null
+}
+
+/** What an empty table read usually means, so that a model does not conclude "there is no data". */
+export function emptyRowsHint(p: {
+  contract: string
+  scope?: string
+  lower_bound?: string
+  upper_bound?: string
+  index_position?: number
+  primaryAlsoEmpty?: boolean
+}): string {
+  const scope = p.scope ?? p.contract
+  if (p.primaryAlsoEmpty)
+    return `Neither secondary index ${p.index_position} nor the primary index has rows: the table is empty in scope ${scope}; get_table_scopes lists the scopes that hold rows.`
+  const parts: string[] = []
+  if (p.index_position && p.index_position >= 2)
+    parts.push(`Secondary index ${p.index_position} returned nothing. Nodes answer an empty list, not an error, when the table has no such index or key_type does not match it: read the primary index (leave out index_position) to check.`)
+  if (p.lower_bound || p.upper_bound)
+    parts.push('No rows between the bounds given. Bounds are key values: account names for name keys, decimal numbers for integer keys.')
+  if (scope !== p.contract)
+    parts.push(`Scope ${scope} holds no rows of this table; get_table_scopes lists the scopes that do.`)
+  if (!parts.length)
+    parts.push(`The table is empty in scope ${scope}; get_table_scopes lists the scopes that hold rows.`)
+  return parts.join(' ')
+}

@@ -1,10 +1,10 @@
 /** Read tools: no keys involved. Every tool works on any Antelope chain. */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
-import { describeAbi } from './abi.js'
+import { describeAbi, emptyRowsHint, missingField, unknownTable } from './abi.js'
 import { exceptText, ReadOnlyUnavailable, type Chain } from './chain.js'
 import type { Config } from './config.js'
-import { authority, fail, ok, name } from './util.js'
+import { authorityOrAccount, fail, ok, name } from './util.js'
 
 const RO = { readOnlyHint: true, openWorldHint: true } as const
 
@@ -33,6 +33,101 @@ function account(a: any) {
     permissions: a.permissions.map(perm),
     ...(a.voter_info?.producers?.length ? { votes_for: a.voter_info.producers } : {}),
   }
+}
+
+/** The part of Chain the table helpers use (a stub in tests). */
+export type TableChain = Pick<Chain, 'rpc' | 'abi'>
+
+/**
+ * Null when `table` is one of the contract's tables, else why not (with the real table names).
+ * The cached ABI is fetched again once before a name is called unknown, in case a setabi added it.
+ */
+async function checkTable(chain: TableChain, contract: string, table: string): Promise<string | null> {
+  const names = async (refresh: boolean) => (await chain.abi(contract, refresh)).tables.map((t) => String(t.name))
+  if ((await names(false)).includes(table)) return null
+  return unknownTable(contract, await names(true), table)
+}
+
+/** An action-data encoding error rewritten as "data is missing X", with the fields the action takes. */
+export async function dataErrorText(chain: TableChain, contract: string, action: string, e: unknown): Promise<string | null> {
+  const miss = missingField((e as Error)?.message ?? String(e))
+  if (!miss) return null
+  let fields = ''
+  try {
+    const abi: any = await chain.abi(contract)
+    const struct = (n: string) => abi.structs.find((s: any) => String(s.name) === n)
+    // Fields of a struct, those of its base structs first.
+    const fieldsOf = (n: string, depth = 0): string[] => {
+      const st = struct(n)
+      if (!st || depth > 8) return []
+      return [...(st.base ? fieldsOf(String(st.base), depth + 1) : []), ...st.fields.map((f: any) => `${f.name} (${f.type})`)]
+    }
+    const act = abi.actions.find((a: any) => String(a.name) === action)
+    const list = act ? fieldsOf(String(act.type)) : []
+    if (list.length) fields = ` ${contract}::${action} takes: ${list.join(', ')}`
+  } catch { /* keep the short text */ }
+  return `data is missing "${miss.field}" (${miss.type}).${fields}`
+}
+
+export type TableRowsParams = {
+  contract: string
+  table: string
+  scope?: string
+  lower_bound?: string
+  upper_bound?: string
+  limit: number
+  index_position?: number
+  key_type?: string
+  reverse?: boolean
+}
+
+/** get_table_rows, with the table-name check, the primary-index fallback and hints. Throws on errors. */
+export async function tableRows(chain: TableChain, p: TableRowsParams) {
+  const unknown = await checkTable(chain, p.contract, p.table)
+  if (unknown) throw new Error(unknown)
+  const secondary = (p.index_position ?? 0) >= 2
+  const read = (fallback: boolean) => chain.rpc('/v1/chain/get_table_rows', {
+    json: true, code: p.contract, table: p.table, scope: p.scope ?? p.contract, limit: p.limit,
+    ...(p.lower_bound ? { lower_bound: p.lower_bound } : {}),
+    ...(p.upper_bound ? { upper_bound: p.upper_bound } : {}),
+    // key_type also tells the node how to read bounds on the primary index, so it goes with every
+    // read except the fallback (which has no bounds and must not carry a secondary key type).
+    ...(!fallback && secondary ? { index_position: p.index_position } : {}),
+    ...(!fallback && p.key_type ? { key_type: p.key_type } : {}),
+    ...(p.reverse ? { reverse: true } : {}),
+  })
+  const page = (res: any) => ({ rows: res.rows, more: res.more, ...(res.more ? { next_key: res.next_key } : {}) })
+  const res = await read(false)
+  // No rows but more: the node stopped at its time limit; that is a page to continue, not "no data".
+  if (res.rows.length || res.more) return page(res)
+  // Nodes answer an empty list when the index does not exist. Without bounds there is nothing to
+  // filter on, so read the primary index instead and say so.
+  if (secondary && !p.lower_bound && !p.upper_bound) {
+    const primary = await read(true)
+    if (primary.rows.length || primary.more)
+      return {
+        ...page(primary),
+        note: `Secondary index ${p.index_position} returned nothing (the table may have no such index); these rows are from the primary index.` +
+          (primary.more ? ' next_key continues the primary index: page on without index_position and key_type.' : ''),
+      }
+    return { ...page(res), hint: emptyRowsHint({ ...p, primaryAlsoEmpty: true }) }
+  }
+  return { ...page(res), hint: emptyRowsHint(p) }
+}
+
+/**
+ * get_table_by_scope. The node does not need the ABI here, so tables missing from it (or accounts
+ * without one) are still listed; the ABI is only consulted to explain an empty answer.
+ */
+export async function tableScopes(chain: TableChain, p: { contract: string; table?: string; limit: number; lower_bound?: string }) {
+  const res = await chain.rpc('/v1/chain/get_table_by_scope', { code: p.contract, ...(p.table ? { table: p.table } : {}), limit: p.limit, ...(p.lower_bound ? { lower_bound: p.lower_bound } : {}) })
+  const scopes = res.rows.map((r: any) => ({ scope: r.scope, table: r.table, rows: r.count }))
+  if (!scopes.length && p.table && !res.more && !p.lower_bound) {
+    let unknown: string | null = null
+    try { unknown = await checkTable(chain, p.contract, p.table) } catch { /* no ABI: nothing to add */ }
+    if (unknown) return { scopes, hint: unknown }
+  }
+  return { scopes, more: res.more || undefined }
 }
 
 export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) {
@@ -93,7 +188,7 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
 
   server.registerTool('describe_contract', {
     title: 'Describe a contract',
-    description: 'What a smart contract can do, read from its on-chain ABI: each action with its fields, return type and Ricardian title/summary, and each table with its row fields. Use before reading tables or calling actions.',
+    description: 'What a smart contract can do, read from its on-chain ABI: each action with its fields, return type and Ricardian title/summary, and each table with its row fields. Use before reading tables or calling actions. An action with `returns` gives a computed answer (a balance, a budget, a status): call it with call_readonly_action rather than rebuilding the answer from tables.',
     inputSchema: { contract: name },
     annotations: RO,
   }, async ({ contract }) => {
@@ -109,7 +204,7 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
 
   server.registerTool('get_table_rows', {
     title: 'Table rows',
-    description: 'Rows of a contract table, decoded with the contract ABI. Use describe_contract first to learn table names and row fields. For a secondary index give index_position (2, 3, …) and key_type.',
+    description: 'Rows of a contract table, decoded with the contract ABI. Use describe_contract first to learn table names and row fields. For a secondary index give index_position (2, 3, …) and key_type; leave it out (or 0/1) for the primary key. A table name that is not in the ABI is refused with the real ones. An empty secondary-index read without bounds falls back to the primary index, and an empty result comes with a hint on what usually causes it.',
     inputSchema: {
       contract: name,
       table: name,
@@ -117,23 +212,13 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
       lower_bound: z.string().max(128).optional(),
       upper_bound: z.string().max(128).optional(),
       limit: z.number().int().min(1).max(100).default(20),
-      index_position: z.number().int().min(1).max(10).optional(),
+      index_position: z.number().int().min(0).max(10).optional().describe('2, 3, … for a secondary index; 0/1 or none for the primary key'),
       key_type: z.enum(['name', 'i64', 'i128', 'sha256', 'i256', 'float64', 'float128', 'ripemd160']).optional(),
       reverse: z.boolean().optional(),
     },
     annotations: RO,
   }, async (p) => {
-    try {
-      const res = await chain.rpc('/v1/chain/get_table_rows', {
-        json: true, code: p.contract, table: p.table, scope: p.scope ?? p.contract, limit: p.limit,
-        ...(p.lower_bound ? { lower_bound: p.lower_bound } : {}),
-        ...(p.upper_bound ? { upper_bound: p.upper_bound } : {}),
-        ...(p.index_position ? { index_position: p.index_position } : {}),
-        ...(p.key_type ? { key_type: p.key_type } : {}),
-        ...(p.reverse ? { reverse: true } : {}),
-      })
-      return ok({ rows: res.rows, more: res.more, ...(res.more ? { next_key: res.next_key } : {}) })
-    } catch (e) { return fail(e) }
+    try { return ok(await tableRows(chain, p)) } catch (e) { return fail(e) }
   })
 
   server.registerTool('get_table_scopes', {
@@ -142,10 +227,7 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
     inputSchema: { contract: name, table: name.optional(), limit: z.number().int().min(1).max(100).default(20), lower_bound: z.string().max(64).optional() },
     annotations: RO,
   }, async (p) => {
-    try {
-      const res = await chain.rpc('/v1/chain/get_table_by_scope', { code: p.contract, ...(p.table ? { table: p.table } : {}), limit: p.limit, ...(p.lower_bound ? { lower_bound: p.lower_bound } : {}) })
-      return ok({ scopes: res.rows.map((r: any) => ({ scope: r.scope, table: r.table, rows: r.count })), more: res.more || undefined })
-    } catch (e) { return fail(e) }
+    try { return ok(await tableScopes(chain, p)) } catch (e) { return fail(e) }
   })
 
   server.registerTool('get_block', {
@@ -206,7 +288,7 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
       contract: name,
       action: name,
       data: z.record(z.string(), z.unknown()).default({}).describe('action fields, as in describe_contract'),
-      as: authority.optional().describe('simulate as this authority, e.g. alice@active; permissions are checked, signatures are not'),
+      as: authorityOrAccount.optional().describe('simulate as this authority, e.g. alice@active (a bare account means @active); permissions are checked, signatures are not'),
     },
     annotations: RO,
   }, async ({ contract, action, data, as }) => {
@@ -236,6 +318,9 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
         cpu_us: res.processed?.receipt?.cpu_usage_us,
         committed: false,
       })
-    } catch (e) { return fail(e) }
+    } catch (e) {
+      const text = await dataErrorText(chain, contract, action, e)
+      return fail(text ? new Error(text) : e)
+    }
   })
 }
