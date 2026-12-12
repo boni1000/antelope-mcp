@@ -83,7 +83,7 @@ staying on that machine: install it there with `npm install -g antelope-mcp`, th
 | `get_account` | no | resources, permissions with keys and linked actions |
 | `get_balances` | no | token balances at a token contract |
 | `describe_contract` | no | actions (fields, return types, Ricardian titles) and tables from the ABI |
-| `get_table_rows` | no | decoded table rows, primary or secondary index |
+| `get_table_rows` | no | decoded table rows, primary or secondary index; a table name not in the ABI is refused with the real ones, an empty result comes with a hint |
 | `get_table_scopes` | no | which scopes of a table hold rows |
 | `get_block` | no | a block with its transactions and actions |
 | `get_transaction` | no | status by id; actions too if a Hyperion URL is configured |

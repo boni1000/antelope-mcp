@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.2 — unreleased
+
+Helps smaller models read tables correctly. On 2026-12-12 a 7B model (`qwen2.5:7b-instruct`) on the
+Alcor testnet asked for a table under a wrong name, and for real tables through secondary indexes
+they don't have. The node answered with empty lists, not errors, and the model concluded there was
+no data.
+
+- `get_table_rows` and `get_table_scopes` check the table name against the contract's ABI first. An
+  unknown name is refused with the contract's tables and, for a near miss, a "did you mean". The ABI
+  is cached; it is fetched again once before a name is refused, in case a `setabi` added the table.
+- An empty `get_table_rows` result carries a `hint` on what usually causes it: a secondary index
+  that does not exist, bounds outside the data, or a scope without rows (with a pointer to
+  `get_table_scopes`).
+- An empty secondary-index read without bounds falls back to the primary index and returns its rows
+  with a `note` (nodes answer an empty list when the index does not exist). `index_position` 0 is
+  accepted as the primary key instead of being refused.
+- `describe_contract` says that actions with a return value (getters such as a budget or a balance)
+  are read with `call_readonly_action` rather than rebuilt from tables.
+- `call_readonly_action`: `as` also takes a bare account (meaning `@active`), and a missing data field
+  is reported as `data is missing "agent" (name)` with the fields the action takes, instead of
+  WharfKit's encoding error.
+- `package-lock.json` carries the package version again (it still said 0.1.0).
+
 ## 0.1.1 — 2026-10-27
 
 Security update of dependencies; no change in behaviour.

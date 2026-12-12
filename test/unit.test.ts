@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { describeAbi, ricardianSummary } from '../src/abi.js'
+import { describeAbi, emptyRowsHint, missingField, ricardianSummary, unknownTable } from '../src/abi.js'
 import { errorText, exceptText } from '../src/chain.js'
 import { keyFromFile, loadConfig } from '../src/config.js'
-import { authority, name } from '../src/util.js'
+import { authority, authorityOrAccount, name } from '../src/util.js'
 
 const fixture = (f: string) => JSON.parse(readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8'))
 
@@ -48,6 +48,65 @@ describe('describeAbi', () => {
       actions: [{ name: 'propose', type: 'propose', ricardian_contract: '' }],
     }
     expect(describeAbi(abi).actions[0].fields).toEqual({ proposer: 'name', requested: { '[]of': { actor: 'name', permission: 'name' } } })
+  })
+})
+
+describe('unknownTable', () => {
+  const tables = fixture('agentgov.abi.json').tables.map((t: any) => t.name)
+
+  it('accepts a table of the ABI', () => {
+    expect(unknownTable('agentgov', tables, 'policies')).toBeNull()
+  })
+
+  it('refuses a near miss with a suggestion and the real tables', () => {
+    const e = unknownTable('agentgov', tables, 'policy')!
+    expect(e).toContain('"policy" is not in agentgov\'s ABI')
+    expect(e).toContain('Did you mean "policies"?')
+    expect(e).toContain(tables.join(', '))
+  })
+
+  it('refuses an unrelated name without a suggestion', () => {
+    const e = unknownTable('agentgov', tables, 'xyzzy')!
+    expect(e).not.toContain('Did you mean')
+    expect(e).toContain('Its tables:')
+  })
+
+  it('says so when the contract has no tables', () => {
+    expect(unknownTable('nothing', [], 'rows')).toBe('contract nothing has no tables')
+  })
+})
+
+describe('emptyRowsHint', () => {
+  it('warns that a secondary index may not exist', () => {
+    expect(emptyRowsHint({ contract: 'c', index_position: 3 })).toMatch(/^Secondary index 3 returned nothing/)
+  })
+
+  it('explains bounds and other scopes', () => {
+    const h = emptyRowsHint({ contract: 'c', scope: 'alice', lower_bound: 'bob' })
+    expect(h).toContain('between the bounds')
+    expect(h).toContain('Scope alice holds no rows')
+  })
+
+  it('points to get_table_scopes for a plain empty table', () => {
+    expect(emptyRowsHint({ contract: 'c' })).toBe('The table is empty in scope c; get_table_scopes lists the scopes that hold rows.')
+  })
+})
+
+describe('missingField', () => {
+  it('reads the field and type from an encoding error', () => {
+    expect(missingField('Encoding error at root<getbudget>.agent<name>: Found undefined for non-optional type: name (root.agent)'))
+      .toEqual({ field: 'agent', type: 'name' })
+  })
+  it('returns null for other errors', () => {
+    expect(missingField('assertion failure with message: no such agent')).toBeNull()
+  })
+})
+
+describe('authorityOrAccount', () => {
+  it('keeps actor@permission and gives a bare account @active', () => {
+    expect(authorityOrAccount.parse('alice@owner')).toBe('alice@owner')
+    expect(authorityOrAccount.parse('sgagent11111')).toBe('sgagent11111@active')
+    expect(() => authorityOrAccount.parse('Alice')).toThrow()
   })
 })
 

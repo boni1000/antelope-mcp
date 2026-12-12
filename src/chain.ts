@@ -119,8 +119,9 @@ export class Chain {
     return this.rpc('/v1/chain/get_info')
   }
 
-  async abi(account: string): Promise<ABI> {
-    const cached = this.abiCache.get(account)
+  /** The contract's ABI, cached per account; refresh: fetch it again (e.g. after a setabi). */
+  async abi(account: string, refresh = false): Promise<ABI> {
+    const cached = refresh ? undefined : this.abiCache.get(account)
     if (cached) return cached
     const res = await this.rpc<{ abi?: ABIDef }>('/v1/chain/get_abi', { account_name: account })
     if (!res.abi) throw new ChainError(`account ${account} has no contract`)
