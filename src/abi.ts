@@ -96,11 +96,12 @@ function distance(a: string, b: string): number {
 export function unknownTable(contract: string, tables: string[], table: string): string | null {
   if (tables.includes(table)) return null
   if (!tables.length) return `contract ${contract} has no tables`
-  // A near miss: at most 2 edits, or the same stem (request/requests, policy/policies).
+  // A near miss: few edits for the name's length (1 per 3 characters, at least 1), or the same stem
+  // of 4+ characters (request/requests, policy/policies). Short names thus don't match everything.
   const prefix = (a: string, b: string) => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return i }
   const near = tables
     .map((t) => ({ t, d: distance(t, table) }))
-    .filter(({ t, d }) => d <= 2 || prefix(t, table) >= Math.min(4, t.length, table.length))
+    .filter(({ t, d }) => d <= Math.max(1, Math.floor(table.length / 3)) || prefix(t, table) >= 4)
     .sort((x, y) => x.d - y.d)[0]?.t
   return `table "${table}" is not in ${contract}'s ABI.${near ? ` Did you mean "${near}"?` : ''} Its tables: ${tables.join(', ')}`
 }
@@ -118,8 +119,11 @@ export function emptyRowsHint(p: {
   lower_bound?: string
   upper_bound?: string
   index_position?: number
+  primaryAlsoEmpty?: boolean
 }): string {
   const scope = p.scope ?? p.contract
+  if (p.primaryAlsoEmpty)
+    return `Neither secondary index ${p.index_position} nor the primary index has rows: the table is empty in scope ${scope}; get_table_scopes lists the scopes that hold rows.`
   const parts: string[] = []
   if (p.index_position && p.index_position >= 2)
     parts.push(`Secondary index ${p.index_position} returned nothing. Nodes answer an empty list, not an error, when the table has no such index or key_type does not match it: read the primary index (leave out index_position) to check.`)

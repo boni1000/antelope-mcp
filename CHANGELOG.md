@@ -21,6 +21,12 @@ no data.
 - `call_readonly_action`: `as` also takes a bare account (meaning `@active`), and a missing data field
   is reported as `data is missing "agent" (name)` with the fields the action takes, instead of
   WharfKit's encoding error.
+- After an independent code review: `get_table_scopes` no longer refuses tables missing from the ABI
+  (the node doesn't need it there; the ABI only explains an empty answer); `key_type` still goes with
+  primary-index reads (it sets how bounds are read); an empty page with `more` is a page to continue,
+  not "no data"; when the fallback finds the primary index empty too, the hint says the table is
+  empty; a fallback page says its `next_key` is for the primary index; the "takes:" list includes
+  base-struct fields; "did you mean" allows fewer edits for short names.
 - `package-lock.json` carries the package version again (it still said 0.1.0).
 
 ## 0.1.1 — 2026-10-27

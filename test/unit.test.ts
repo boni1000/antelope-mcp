@@ -71,6 +71,12 @@ describe('unknownTable', () => {
     expect(e).toContain('Its tables:')
   })
 
+  it('suggests the plural and does not match unrelated short names', () => {
+    expect(unknownTable('c', ['requests'], 'request')).toContain('Did you mean "requests"?')
+    expect(unknownTable('c', ['cfg', 'st'], 'xy')).not.toContain('Did you mean')
+    expect(unknownTable('c', ['cfg', 'st'], 'cf')).toContain('Did you mean "cfg"?')
+  })
+
   it('says so when the contract has no tables', () => {
     expect(unknownTable('nothing', [], 'rows')).toBe('contract nothing has no tables')
   })
@@ -85,6 +91,11 @@ describe('emptyRowsHint', () => {
     const h = emptyRowsHint({ contract: 'c', scope: 'alice', lower_bound: 'bob' })
     expect(h).toContain('between the bounds')
     expect(h).toContain('Scope alice holds no rows')
+  })
+
+  it('says the table is empty when the primary index was read too', () => {
+    expect(emptyRowsHint({ contract: 'c', index_position: 2, primaryAlsoEmpty: true }))
+      .toBe('Neither secondary index 2 nor the primary index has rows: the table is empty in scope c; get_table_scopes lists the scopes that hold rows.')
   })
 
   it('points to get_table_scopes for a plain empty table', () => {
