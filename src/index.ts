@@ -3,6 +3,7 @@
  * antelope-mcp: an MCP server (stdio) for any Antelope chain.
  * Logs go to stderr; stdout belongs to the MCP protocol.
  */
+import { readFileSync } from 'node:fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Chain } from './chain.js'
@@ -11,7 +12,8 @@ import { registerReadTools } from './read.js'
 import { Signer } from './signer.js'
 import { registerWriteTools } from './write.js'
 
-export const VERSION = '0.1.1'
+/** From package.json, one level above dist/ both in the repository and in the npm package. */
+const VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
 async function main() {
   const cfg = loadConfig()
