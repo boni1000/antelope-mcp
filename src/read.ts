@@ -1,5 +1,6 @@
 /** Read tools: no keys involved. Every tool works on any Antelope chain. */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { Name } from '@wharfkit/antelope'
 import { z } from 'zod'
 import { describeAbi, emptyRowsHint, missingField, unknownTable } from './abi.js'
 import { exceptText, ReadOnlyUnavailable, type Chain } from './chain.js'
@@ -115,19 +116,46 @@ export async function tableRows(chain: TableChain, p: TableRowsParams) {
   return { ...page(res), hint: emptyRowsHint(p) }
 }
 
+/** Entries per request when looking for a table's first scope (nodes return at most 1000), and how long to look. */
+const SCAN_PAGE = 1000
+const SCAN_REQUESTS = 10
+const SCAN_MS = 10_000
+
+/** A scope as a lower_bound: nodes read a string of digits as a number, so a name like 111111111111 goes as its value. */
+const scopeBound = (scope: string) => (/^[1-5]+$/.test(scope) ? Name.from(scope).value.toString() : scope)
+
 /**
  * get_table_by_scope. The node does not need the ABI here, so tables missing from it (or accounts
  * without one) are still listed; the ABI is only consulted to explain an empty answer.
+ *
+ * The node counts every table of the contract towards the limit, not only `table`, so a page can be
+ * empty although matching scopes follow. Such pages are read on, up to a cap.
  */
 export async function tableScopes(chain: TableChain, p: { contract: string; table?: string; limit: number; lower_bound?: string }) {
-  const res = await chain.rpc('/v1/chain/get_table_by_scope', { code: p.contract, ...(p.table ? { table: p.table } : {}), limit: p.limit, ...(p.lower_bound ? { lower_bound: p.lower_bound } : {}) })
-  const scopes = res.rows.map((r: any) => ({ scope: r.scope, table: r.table, rows: r.count }))
-  if (!scopes.length && p.table && !res.more && !p.lower_bound) {
-    let unknown: string | null = null
-    try { unknown = await checkTable(chain, p.contract, p.table) } catch { /* no ABI: nothing to add */ }
-    if (unknown) return { scopes, hint: unknown }
+  const read = async (limit: number, lower?: string) => {
+    const res = await chain.rpc('/v1/chain/get_table_by_scope', { code: p.contract, ...(p.table ? { table: p.table } : {}), limit, ...(lower ? { lower_bound: lower } : {}) })
+    return { rows: res.rows as any[], more: res.more ? scopeBound(String(res.more)) : undefined }
   }
-  return { scopes, more: res.more || undefined }
+  let lower = p.lower_bound
+  let page = await read(p.limit, lower)
+  const until = Date.now() + SCAN_MS
+  for (let n = 0; p.table && !page.rows.length && page.more && page.more !== lower && n < SCAN_REQUESTS && Date.now() < until; n++) {
+    lower = page.more
+    page = await read(SCAN_PAGE, lower)
+  }
+  const scopes = page.rows.slice(0, p.limit).map((r: any) => ({ scope: r.scope, table: r.table, rows: r.count }))
+  // A bigger page can hold more scopes than asked for: the next call starts at the first one left out.
+  const more = page.rows.length > p.limit ? scopeBound(String(page.rows[p.limit].scope)) : page.more
+  if (!scopes.length && p.table) {
+    // A misspelled name is the likelier reason, so check it before suggesting to read on.
+    if (more || !p.lower_bound) {
+      let unknown: string | null = null
+      try { unknown = await checkTable(chain, p.contract, p.table) } catch { /* no ABI: nothing to add */ }
+      if (unknown) return { scopes, ...(more ? { more } : {}), hint: unknown }
+    }
+    if (more) return { scopes, more, note: `No scope of table ${p.table} so far, but the contract has more entries: call again with lower_bound set to the value of more.` }
+  }
+  return { scopes, more }
 }
 
 export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) {
@@ -224,7 +252,7 @@ export function registerReadTools(server: McpServer, chain: Chain, cfg: Config) 
   server.registerTool('get_table_scopes', {
     title: 'Table scopes',
     description: 'Which scopes of a contract hold rows (and how many), e.g. which accounts have a balance row in a token contract.',
-    inputSchema: { contract: name, table: name.optional(), limit: z.number().int().min(1).max(100).default(20), lower_bound: z.string().max(64).optional() },
+    inputSchema: { contract: name, table: name.optional(), limit: z.number().int().min(1).max(100).default(20), lower_bound: z.string().max(64).optional().describe('to continue a list: the value of more from the previous answer') },
     annotations: RO,
   }, async (p) => {
     try { return ok(await tableScopes(chain, p)) } catch (e) { return fail(e) }
