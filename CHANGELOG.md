@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.2 — unreleased
+## Unreleased
+
+- `get_table_scopes` with a `table` no longer answers with an empty page while matching scopes follow.
+  Nodes count every table of the contract towards the limit, so `eosio.token` `accounts` with a small
+  limit could return nothing but `more` (the first entries are `stat` rows), which a model can read as
+  "no data". The tool now reads on, up to 10 more requests of 1000 entries or 10 seconds; if it still
+  found nothing, it says so in a `note`, or names the likely table when the name is not in the ABI.
+- `more` can always be passed back as `lower_bound`. Nodes read a string of digits as a number, so
+  continuing from a scope such as `111111111111` restarted the list near its beginning; `more` is now
+  that name's numeric value.
+
+## 0.1.2 — 2026-12-12
 
 Helps smaller models read tables correctly. On 2026-12-12 a 7B model (`qwen2.5:7b-instruct`) on the
 Alcor testnet asked for a table under a wrong name, and for real tables through secondary indexes

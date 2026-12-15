@@ -1,3 +1,4 @@
+import { Name, UInt64 } from '@wharfkit/antelope'
 import { describe, expect, it } from 'vitest'
 import { dataErrorText, tableRows, tableScopes } from '../src/read.js'
 
@@ -108,6 +109,75 @@ describe('tableScopes', () => {
     const res: any = await tableScopes(chain, { contract: 'c', table: 'request', limit: 20 })
     expect(res.scopes).toEqual([])
     expect(res.hint).toContain('Did you mean "requests"?')
+  })
+
+  /** Pages like Spring's: entries sorted by scope and table, and every entry counts towards the limit, matching or not. */
+  const num = (s: string) => (/^\d+$/.test(s) ? BigInt(s) : BigInt(Name.from(s).value.toString()))
+  const node = (entries: [scope: string, table: string][]) => (b: any) => {
+    const sorted = [...entries].sort((x, y) => (num(x[0] + '.') < num(y[0] + '.') ? -1 : 1))
+    const rest = sorted.filter(([s]) => !b.lower_bound || num(s + '.') >= num(b.lower_bound))
+    return {
+      rows: rest.slice(0, b.limit).filter(([, t]) => !b.table || t === b.table).map(([scope, table]) => ({ scope, table, count: 1 })),
+      more: rest[b.limit]?.[0] ?? '',
+    }
+  }
+  const stats = (n: number): [string, string][] => Array.from({ length: n }, (_, i) => [String(Name.from(UInt64.from(i + 1))), 'stat'])
+
+  it('reads on when the first entries belong to other tables', async () => {
+    const { chain, calls } = stub({ tables: ['accounts', 'stat'], answer: node([...stats(3), ['alice', 'accounts'], ['bob', 'accounts']]) })
+    const res: any = await tableScopes(chain, { contract: 'c', table: 'accounts', limit: 3 })
+    expect(res).toEqual({ scopes: [{ scope: 'alice', table: 'accounts', rows: 1 }, { scope: 'bob', table: 'accounts', rows: 1 }], more: undefined })
+    expect(calls.map((c) => [c.body.limit, c.body.lower_bound])).toEqual([[3, undefined], [1000, 'alice']])
+  })
+
+  it('keeps to the limit after reading on, and continues without gaps or repeats', async () => {
+    const names = ['alice', 'bob', 'carol', 'dave', 'erin']
+    const { chain } = stub({ tables: ['accounts'], answer: node([...stats(2), ...names.map((s): [string, string] => [s, 'accounts'])]) })
+    const seen: string[] = []
+    let lower: string | undefined
+    for (let i = 0; i < 5; i++) {
+      const res: any = await tableScopes(chain, { contract: 'c', table: 'accounts', limit: 2, lower_bound: lower })
+      expect(res.scopes.length).toBeLessThanOrEqual(2)
+      seen.push(...res.scopes.map((s: any) => s.scope))
+      if (!(lower = res.more)) break
+    }
+    expect(seen).toEqual(names)
+  })
+
+  it('gives a scope of digits as a number to continue from, as nodes would misread the name', async () => {
+    const names = ['1111', '111111111111', '2222', 'alice']
+    const { chain } = stub({ tables: ['accounts'], answer: node(names.map((s): [string, string] => [s, 'accounts'])) })
+    const first: any = await tableScopes(chain, { contract: 'c', table: 'accounts', limit: 1 })
+    expect(first.more).toBe(Name.from('111111111111').value.toString())
+    const second: any = await tableScopes(chain, { contract: 'c', table: 'accounts', limit: 1, lower_bound: first.more })
+    expect(second.scopes[0].scope).toBe('111111111111')
+  })
+
+  it('stops after a capped number of requests and says the list goes on', async () => {
+    const { chain, calls } = stub({ tables: ['accounts'], answer: node([...stats(20_000), ['alice', 'accounts']]) })
+    const res: any = await tableScopes(chain, { contract: 'c', table: 'accounts', limit: 20 })
+    expect(calls).toHaveLength(11)
+    expect(res.scopes).toEqual([])
+    expect(res.more).toBeTruthy()
+    expect(res.note).toContain('call again with lower_bound')
+  })
+
+  it('names the likely table instead of suggesting to read on, when the name is not in the ABI', async () => {
+    const { chain } = stub({ tables: ['accounts'], answer: node([...stats(20_000), ['alice', 'accounts']]) })
+    const res: any = await tableScopes(chain, { contract: 'c', table: 'account', limit: 20 })
+    expect(res.hint).toContain('Did you mean "accounts"?')
+    expect(res.note).toBeUndefined()
+    expect(res.more).toBeTruthy()
+  })
+
+  it('does not loop when the node makes no progress, and does not read on without a table', async () => {
+    const stuck = stub({ tables: ['accounts'], answer: () => ({ rows: [], more: 'alice' }) })
+    const res: any = await tableScopes(stuck.chain, { contract: 'c', table: 'accounts', limit: 20 })
+    expect(stuck.calls).toHaveLength(2)
+    expect(res.note).toBeTruthy()
+    const all = stub({ tables: [], answer: () => ({ rows: [], more: 'alice' }) })
+    expect(await tableScopes(all.chain, { contract: 'c', limit: 20 })).toEqual({ scopes: [], more: 'alice' })
+    expect(all.calls).toHaveLength(1)
   })
 })
 
