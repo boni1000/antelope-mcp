@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The server tells MCP clients its real version. It was hard-coded and still said 0.1.1 in 0.1.2 and
+  0.1.3; it now comes from `package.json`.
+
 ## 0.1.3 — 2026-12-15
 
 - `get_table_scopes` with a `table` no longer answers with an empty page while matching scopes follow.
