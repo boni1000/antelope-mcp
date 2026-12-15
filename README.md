@@ -133,6 +133,8 @@ agent is misled, the chain refuses any other action from that key.
   `chain_info` tells Savanna chains (finality in about a second) from legacy ones (tens of
   seconds) and from forks that predate Spring, such as WAX's. With `ANTELOPE_HYPERION_URL`
   (`https://jungle4.cryptolions.io`), `get_transaction` also returns the actions and their data.
+- The Alcor testnet (`api.acc.alcor.exchange`, a Spring 1.2.2 fork with Savanna): every tool except a
+  signed push and `get_transaction`, because its public API has no transaction-status plugin.
 
 Nodes that have `read-only-threads = 0` (common) cannot serve `send_read_only_transaction`; the
 server then falls back to a dry run under the contract's own authority, which gives the same
