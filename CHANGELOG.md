@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-15
 
 - `get_table_scopes` with a `table` no longer answers with an empty page while matching scopes follow.
   Nodes count every table of the contract towards the limit, so `eosio.token` `accounts` with a small
@@ -10,6 +10,9 @@
 - `more` can always be passed back as `lower_bound`. Nodes read a string of digits as a number, so
   continuing from a scope such as `111111111111` restarted the list near its beginning; `more` is now
   that name's numeric value.
+- README: the Alcor testnet is in the "Tested on" list.
+- `package-lock.json`: `hono` 4.13.27, `@hono/node-server` 2.1.12 and `cross-spawn` 7.1.2, which clears
+  `npm audit`. They come with the MCP SDK's HTTP server and client, which this stdio server does not use.
 
 ## 0.1.2 — 2026-12-12
 
